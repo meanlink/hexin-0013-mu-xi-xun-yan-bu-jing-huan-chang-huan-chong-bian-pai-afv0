@@ -54,8 +54,20 @@ curl -fsS -X POST http://127.0.0.1:18362/auth/login \
 | 按版本提交估算 | `POST /performances/RIVER-26/buffers`，请求体为 `{"revision":1}`，通过 `GET /jobs/{id}` 取回 `result.plan_id` |
 | 查预算与调整单个 cue | `GET /buffers/{plan_id}`、`PATCH /buffers/{plan_id}/allocations/{cue_code}` |
 | 签发、读取及重开 | `POST /buffers/{plan_id}/publish`、`GET /buffers/{plan_id}/running-sheet`、`POST /performances/RIVER-26/reopen` |
+| 开试换场、查看清单 | `POST /trial-sessions`、`GET /trial-sessions`、`GET /trial-sessions/{session_id}` |
+| 领取、退回与提交试换实测 | `POST /trial-sessions/{session_id}/bookings`、`.../bookings/{booking_id}/cancel`、`.../bookings/{booking_id}/practice` |
 
 本地调试可从 `backend/` 用 Python 3.11 虚拟环境安装 `requirements.txt`，从宿主机设置 `DATABASE_URL` 和 `JWT_SECRET`，并提供可访问的 `REDIS_URL`。在同目录启动 `uvicorn main:app` 和 `python -m core.queue_worker` 时使用同一组环境变量。Compose 读取 `GATEWAY_PORT`、`BACKEND_PORT`、`DB_PORT`、`DB_PASSWORD`、`JWT_SECRET`、`SEED_DEMO` 和三个 `DEMO_*_PASSWORD` 变量。
+
+## 试换预约口径
+
+剧场为几台戏预留试换名额，开一场试换会把所选演出的每段 cue 按“布景片数、换景组人数、单向移行米数、技术停顿秒数”登记为一个走法，并用同类场地计时异步拟合 P50/P90。
+
+- 同一四要素的计时少于 6 条时该走法估不出，估算结果为空并带原因；清单把估不出的走法排在最前，其余按 P90 与 P50 的差从大到小排，差值相同再按演出和 cue 稳定排序。
+- 同日同剧场，四要素完全相同的走法共用一个预约（`shared_group`），只占一个名额。名额按未结束的预约分组计数，满额时领取请求直接退回，不写入任何占位。
+- 两台戏同时提交时，领取事务先锁试换场行，各自取本戏清单最前的未约走法；同一走法的并发领取由部分唯一索引兜底。对同一台戏的重试返回原预约，不会重复占位。
+- 只有未练习的预约可以取消并释放名额；提交试换实测后，该预约及共用同一预约的其他演出都视为练完该走法，无需再约。新计时写入后，所有仍未约的走法用最新计时重新估算并重新排序，已约和已练完的走法保持不变。
+- 试换实测复用 `changeover_samples` 的计时口径（总时长必须大于技术停顿），因此同一条时间线既喂运行单的分位数模型，也驱动试换清单重排。
 
 ## 估算口径
 
@@ -67,4 +79,4 @@ curl -fsS -X POST http://127.0.0.1:18362/auth/login \
 
 ## 目录
 
-`backend/domain/` 提供演出编排、实测归档、建模估算、预算复核和签发模块。领域 SQL 位于 `backend/migrations/`，HTTP 网关配置位于 `gateway/`。场地枚举在 `domain/show_inputs.py` 与 `010_performances.sql`、`020_changeover_samples.sql` 定义，演出状态在 `domain/show_inputs.py` 和 `010_performances.sql`，缓冲单状态在 `domain/plan_inputs.py` 与 `030_buffer_plans.sql`。许可为 MIT，见 [LICENSE](LICENSE)。
+`backend/domain/` 提供演出编排、实测归档、建模估算、预算复核、签发和试换预约模块。领域 SQL 位于 `backend/migrations/`（试换表见 `040_trial_changeovers.sql`），HTTP 网关配置位于 `gateway/`。场地枚举在 `domain/show_inputs.py` 与 `010_performances.sql`、`020_changeover_samples.sql` 定义，演出状态在 `domain/show_inputs.py` 和 `010_performances.sql`，缓冲单状态在 `domain/plan_inputs.py` 与 `030_buffer_plans.sql`。许可为 MIT，见 [LICENSE](LICENSE)。
